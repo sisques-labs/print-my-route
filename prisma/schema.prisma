@@ -1,0 +1,46 @@
+// This is your Prisma schema file,
+// learn more about it in the docs: https://pris.ly/d/prisma-schema
+
+// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
+// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+model Profile {
+  id                       String    @id @default(uuid())
+  stravaAthleteId          BigInt?   @map("strava_athlete_id")
+  stravaAccessToken        String?   @map("strava_access_token")
+  stravaRefreshToken       String?   @map("strava_refresh_token")
+  stravaTokenExpiresAt     DateTime? @map("strava_token_expires_at")
+  stravaAthleteData        Json?     @map("strava_athlete_data")
+  createdAt                DateTime  @default(now()) @map("created_at")
+  updatedAt                DateTime  @updatedAt @map("updated_at")
+
+  generatedModels          GeneratedModel[]
+
+  @@map("profiles")
+}
+
+model GeneratedModel {
+  id                String   @id @default(uuid())
+  userId            String   @map("user_id")
+  stravaActivityId  BigInt   @map("strava_activity_id")
+  activityName      String   @map("activity_name")
+  modelData         Json?    @map("model_data")
+  stlUrl            String?  @map("stl_url")
+  settings          Json     @map("settings")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  profile           Profile  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("generated_models")
+  @@index([userId])
+  @@index([stravaActivityId])
+}
