@@ -261,6 +261,144 @@ export async function fetchElevationMapbox(
 }
 
 /**
+ * Fetches elevation data from OpenTopography API using a single bounding-box request.
+ * Downloads one AAIGrid DEM for the entire area and bilinearly interpolates each point.
+ * Much faster and more reliable than one request per point.
+ */
+export async function fetchElevationBoundingBox(
+  points: Array<{ lat: number; lng: number }>
+): Promise<ElevationPoint[]> {
+  console.log(`Fetching elevation bounding box for ${points.length} points from OpenTopography...`);
+
+  const API_KEY = process.env.OPENTOPOGRAPHY_API_KEY || 'demoapikeyot2022';
+
+  const lats = points.map((p) => p.lat);
+  const lngs = points.map((p) => p.lng);
+  const south = Math.min(...lats) - 0.01;
+  const north = Math.max(...lats) + 0.01;
+  const west = Math.min(...lngs) - 0.01;
+  const east = Math.max(...lngs) + 0.01;
+
+  const url = new URL('https://portal.opentopography.org/API/globaldem');
+  url.searchParams.append('demtype', 'SRTMGL1');
+  url.searchParams.append('south', String(south));
+  url.searchParams.append('north', String(north));
+  url.searchParams.append('west', String(west));
+  url.searchParams.append('east', String(east));
+  url.searchParams.append('outputFormat', 'AAIGrid');
+  url.searchParams.append('API_Key', API_KEY);
+
+  console.log(
+    `Fetching DEM bbox: S=${south.toFixed(4)} N=${north.toFixed(4)} W=${west.toFixed(4)} E=${east.toFixed(4)}`
+  );
+
+  try {
+    const response = await fetch(url.toString());
+
+    if (!response.ok) {
+      throw new Error(`OpenTopography API error: ${response.status} ${response.statusText}`);
+    }
+
+    const text = await response.text();
+
+    // Parse AAIGrid header (key-value lines before the numeric data)
+    const lines = text.trim().split('\n');
+    const header: Record<string, number> = {};
+    let dataStartLine = 0;
+
+    for (let i = 0; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (/^[a-zA-Z]/.test(trimmed)) {
+        const parts = trimmed.split(/\s+/);
+        header[parts[0].toLowerCase()] = parseFloat(parts[1]);
+        dataStartLine = i + 1;
+      } else {
+        break;
+      }
+    }
+
+    const ncols = header['ncols'];
+    const nrows = header['nrows'];
+    const xllcorner = header['xllcorner'];
+    const yllcorner = header['yllcorner'];
+    const cellsize = header['cellsize'];
+    const nodata = header['nodata_value'] ?? -9999;
+
+    console.log(`DEM grid: ${ncols}x${nrows}, cellsize=${cellsize}, origin=(${xllcorner},${yllcorner})`);
+
+    // Parse data rows — first row = northernmost
+    const data: number[][] = [];
+    for (let i = dataStartLine; i < lines.length; i++) {
+      const trimmed = lines[i].trim();
+      if (!trimmed) continue;
+      const row = trimmed.split(/\s+/).map(Number);
+      if (row.length > 0 && !isNaN(row[0])) {
+        data.push(row);
+      }
+    }
+
+    const northEdge = yllcorner + nrows * cellsize;
+
+    // Log elevation range
+    let minElev = Infinity;
+    let maxElev = -Infinity;
+    for (const row of data) {
+      for (const v of row) {
+        if (v !== nodata) {
+          minElev = Math.min(minElev, v);
+          maxElev = Math.max(maxElev, v);
+        }
+      }
+    }
+    console.log(
+      `OpenTopography elevation range: ${minElev.toFixed(1)}m to ${maxElev.toFixed(1)}m`
+    );
+
+    const getCell = (r: number, c: number): number | null => {
+      if (r < 0 || r >= data.length || c < 0 || c >= (data[r]?.length ?? 0)) return null;
+      const v = data[r][c];
+      return v === nodata ? null : v;
+    };
+
+    return points.map((point) => {
+      const colF = (point.lng - xllcorner) / cellsize;
+      const rowF = (northEdge - point.lat) / cellsize;
+
+      const col0 = Math.floor(colF);
+      const col1 = col0 + 1;
+      const row0 = Math.floor(rowF);
+      const row1 = row0 + 1;
+      const tc = colF - col0;
+      const tr = rowF - row0;
+
+      const e00 = getCell(row0, col0);
+      const e01 = getCell(row0, col1);
+      const e10 = getCell(row1, col0);
+      const e11 = getCell(row1, col1);
+
+      // Full bilinear interpolation if all four cells available
+      if (e00 !== null && e01 !== null && e10 !== null && e11 !== null) {
+        const elevation =
+          e00 * (1 - tc) * (1 - tr) +
+          e01 * tc * (1 - tr) +
+          e10 * (1 - tc) * tr +
+          e11 * tc * tr;
+        return { lat: point.lat, lng: point.lng, elevation };
+      }
+
+      // Fallback: average of available cells
+      const available = [e00, e01, e10, e11].filter((v): v is number => v !== null);
+      if (available.length === 0) return { lat: point.lat, lng: point.lng, elevation: 0 };
+      const elevation = available.reduce((a, b) => a + b, 0) / available.length;
+      return { lat: point.lat, lng: point.lng, elevation };
+    });
+  } catch (error) {
+    console.error('Error fetching elevation from OpenTopography:', error);
+    return points.map((p) => ({ lat: p.lat, lng: p.lng, elevation: 0 }));
+  }
+}
+
+/**
  * Generates a grid of lat/lng points covering the bounding box
  * Used to fetch elevation data for the entire terrain area
  */

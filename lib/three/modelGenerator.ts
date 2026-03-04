@@ -42,18 +42,24 @@ export async function generate3DModel(
 
   console.log('Starting 3D model generation with', gpsPoints.length, 'GPS points');
 
-  // Step 1: Sample GPS points to reduce density (~100m intervals)
+  // Step 1: Sample GPS points to reduce density (~100m intervals for terrain)
   console.log('Step 1: Sampling GPS points...');
   const sampledPoints = sampleGPSPoints(gpsPoints, 100);
   console.log('Sampled to', sampledPoints.length, 'points');
 
+  // Step 1b: Denser sampling for route ridge (20m intervals for smooth route line)
+  const routeSampledPoints = sampleGPSPoints(gpsPoints, 20);
+  console.log('Route sampled to', routeSampledPoints.length, 'points');
+
   // Step 2: Project GPS coordinates to meters (UTM)
   console.log('Step 2: Projecting to UTM coordinates...');
   const projectedPoints = projectGPSPoints(sampledPoints);
+  const routeProjectedPoints = projectGPSPoints(routeSampledPoints);
 
   // Step 3: Normalize points (center around origin)
   console.log('Step 3: Normalizing coordinates...');
   const normalizedPoints = normalizePoints(projectedPoints);
+  const routeNormalizedPoints = normalizePoints(routeProjectedPoints);
 
   // Step 4: Calculate bounds
   console.log('Step 4: Calculating bounds...');
@@ -63,15 +69,16 @@ export async function generate3DModel(
   // Step 5: Generate hexagonal terrain model with topographic data
   console.log('Step 5: Generating hexagonal topographic terrain...');
   const meshData = await generateHexagonalTerrain(
-    sampledPoints, // Original GPS points for API requests
-    normalizedPoints, // Projected points for mesh generation
+    sampledPoints,         // Original GPS points for elevation API requests
+    normalizedPoints,      // Projected points for mesh generation
     {
       gridResolution: opts.hexagonRadius, // grid resolution in meters (50m = smooth terrain)
       maxPrintHeight: opts.maxPrintHeight,
       elevationScale: opts.elevationScale,
       basePlateThickness: opts.basePlateThickness,
       hexagonPadding: 1000, // 1km extra area around route for geographic context
-    }
+    },
+    routeNormalizedPoints  // Densely sampled route points for smooth ridge line
   );
 
   console.log('Model generation complete!');

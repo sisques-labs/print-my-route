@@ -1,5 +1,5 @@
 import { GPSPoint, ProjectedPoint, ModelBounds } from '@/types/model';
-import { fetchElevationOpenElevation, fetchElevationOpenTopography } from '../geo/elevationApi';
+import { fetchElevationBoundingBox } from '../geo/elevationApi';
 import { projectGPSPoints } from '../geo/coordinateUtils';
 
 export interface HexagonalTerrainOptions {
@@ -15,6 +15,9 @@ export interface TerrainMeshData {
   indices: Uint32Array;
   normals?: Float32Array;
   colors?: Float32Array;
+  routeVertices?: Float32Array;
+  routeIndices?: Uint32Array;
+  routeColors?: Float32Array;
 }
 
 /**
@@ -24,7 +27,8 @@ export interface TerrainMeshData {
 export async function generateHexagonalTerrain(
   routeGPSPoints: GPSPoint[],
   routePoints: ProjectedPoint[],
-  options: HexagonalTerrainOptions
+  options: HexagonalTerrainOptions,
+  routeNormalizedPoints?: Array<{ x: number; y: number }>
 ): Promise<TerrainMeshData> {
   console.log('Generating hexagonal terrain model...');
 
@@ -41,9 +45,9 @@ export async function generateHexagonalTerrain(
   // Step 3: Convert grid points back to lat/lng for elevation API
   const gridLatLng = convertGridToLatLng(gridPoints, routeGPSPoints, routePoints);
 
-  // Step 4: Fetch elevation data from Open-Elevation API
+  // Step 4: Fetch elevation data from OpenTopography (single bounding-box request)
   console.log(`Fetching elevation data for ${gridLatLng.length} points...`);
-  const elevationData = await fetchElevationOpenElevation(gridLatLng);
+  const elevationData = await fetchElevationBoundingBox(gridLatLng);
   console.log('Elevation data received successfully');
 
   // Step 5: Apply elevation to grid points
@@ -65,9 +69,55 @@ export async function generateHexagonalTerrain(
   // Step 8: Add colors based on elevation
   const meshWithColors = addElevationColors(mesh, normalizedGrid);
 
+  // Step 9: Generate route ridge geometry
+  // Pre-compute XY scaling factor so ridge width is correct in physical mm
+  const TARGET_PRINT_DIAMETER_MM = 200;
+  const xyToMm = TARGET_PRINT_DIAMETER_MM / (2 * radius);
+  const RIDGE_WIDTH_MM = 5;
+  const ridgeWidth = RIDGE_WIDTH_MM / xyToMm; // in terrain meters, will become 5mm after XY scaling
+
+  let routeRidge: { vertices: Float32Array; indices: Uint32Array; colors: Float32Array } | undefined;
+  if (routeNormalizedPoints && routeNormalizedPoints.length >= 2) {
+    console.log(`Generating route ridge for ${routeNormalizedPoints.length} route points...`);
+    routeRidge = generateRouteRidge(
+      routeNormalizedPoints,
+      normalizedGrid,
+      4,          // 4mm elevation above terrain (more visible)
+      ridgeWidth  // in terrain meters → 5mm physical after XY scaling
+    );
+    console.log(`Route ridge: ${routeRidge.vertices.length / 3} vertices`);
+  }
+
+  // Step 10: Scale XY from meters to mm to match the Z axis (already in mm)
+  // Target: 200mm physical print diameter → xyToMm ≈ 0.05–0.15
+  console.log(`Scaling XY to mm: xyToMm=${xyToMm.toFixed(4)} (radius=${radius.toFixed(0)}m)`);
+
+  for (let i = 0; i < meshWithColors.vertices.length; i += 3) {
+    meshWithColors.vertices[i]     *= xyToMm;  // X
+    meshWithColors.vertices[i + 1] *= xyToMm;  // Y
+    // Z (i+2) stays in mm — no change
+  }
+
+  // Recompute normals in the correct (mm) unit space
+  meshWithColors.normals = calculateNormals(meshWithColors.vertices, meshWithColors.indices);
+
+  if (routeRidge) {
+    for (let i = 0; i < routeRidge.vertices.length; i += 3) {
+      routeRidge.vertices[i]     *= xyToMm;
+      routeRidge.vertices[i + 1] *= xyToMm;
+    }
+  }
+
   console.log(`Hexagonal terrain complete: ${mesh.vertices.length / 3} vertices`);
 
-  return meshWithColors;
+  return {
+    ...meshWithColors,
+    ...(routeRidge && {
+      routeVertices: routeRidge.vertices,
+      routeIndices: routeRidge.indices,
+      routeColors: routeRidge.colors,
+    }),
+  };
 }
 
 /**
@@ -316,8 +366,9 @@ function createHexagonalMesh(
   const bottomOffset = vertices.length / 3;
   const baseZ = -options.basePlateThickness;
 
-  // Add bottom vertices
-  for (let i = 0; i < vertices.length; i += 3) {
+  // Add bottom vertices — capture length before loop to avoid infinite growth
+  const topVertexByteEnd = vertices.length;
+  for (let i = 0; i < topVertexByteEnd; i += 3) {
     vertices.push(vertices[i], vertices[i + 1], baseZ);
   }
 
@@ -329,6 +380,28 @@ function createHexagonalMesh(
       indices[i + 2] + bottomOffset,
       indices[i + 1] + bottomOffset
     );
+  }
+
+  // Step 5: Add side walls — find perimeter edges (appear in only one top triangle)
+  const edgeMap = new Map<string, [number, number]>();
+  for (let i = 0; i < topIndicesCount; i += 3) {
+    const a = indices[i], b = indices[i + 1], c = indices[i + 2];
+    for (const [e0, e1] of [[a, b], [b, c], [c, a]] as [number, number][]) {
+      const key = e0 < e1 ? `${e0}_${e1}` : `${e1}_${e0}`;
+      if (edgeMap.has(key)) {
+        edgeMap.delete(key); // interior edge — seen twice, remove
+      } else {
+        edgeMap.set(key, [e0, e1]); // first time seen — save directed edge
+      }
+    }
+  }
+
+  // For each boundary edge (topA→topB), create a wall quad facing outward
+  for (const [, [topA, topB]] of edgeMap) {
+    const botA = topA + bottomOffset;
+    const botB = topB + bottomOffset;
+    indices.push(topA, topB, botB);
+    indices.push(topA, botB, botA);
   }
 
   return {
@@ -390,6 +463,94 @@ function elevationToColor(
     const t = (normalized - 0.75) / 0.25;
     return [1.0, 0.6 * (1 - t) + 0.1 * t, 0.0];
   }
+}
+
+/**
+ * Nearest-grid elevation lookup for a point in the same coordinate space as normalizedGrid
+ */
+function getTerrainElevation(
+  point: { x: number; y: number },
+  grid: Array<{ x: number; y: number; elevation: number }>
+): number {
+  let minDistSq = Infinity;
+  let elevation = 0;
+  for (const gp of grid) {
+    const dx = gp.x - point.x;
+    const dy = gp.y - point.y;
+    const distSq = dx * dx + dy * dy;
+    if (distSq < minDistSq) {
+      minDistSq = distSq;
+      elevation = gp.elevation;
+    }
+  }
+  return elevation;
+}
+
+/**
+ * Generates a ribbon ("ridge") mesh that follows the route at ridgeHeight above terrain
+ */
+function generateRouteRidge(
+  routePoints: Array<{ x: number; y: number }>,
+  normalizedGrid: Array<{ x: number; y: number; elevation: number }>,
+  ridgeHeight: number,
+  ridgeWidth: number
+): { vertices: Float32Array; indices: Uint32Array; colors: Float32Array } {
+  if (routePoints.length < 2) {
+    return {
+      vertices: new Float32Array(),
+      indices: new Uint32Array(),
+      colors: new Float32Array(),
+    };
+  }
+
+  const halfWidth = ridgeWidth / 2;
+  const vertices: number[] = [];
+  const indices: number[] = [];
+  const colors: number[] = [];
+  const ROUTE_COLOR: [number, number, number] = [1.0, 0.4, 0.1]; // bright orange-red
+
+  for (let i = 0; i < routePoints.length - 1; i++) {
+    const A = routePoints[i];
+    const B = routePoints[i + 1];
+
+    const dx = B.x - A.x;
+    const dy = B.y - A.y;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len < 0.001) continue;
+
+    // Perpendicular vector (normalized)
+    const px = -dy / len;
+    const py = dx / len;
+
+    const zA = getTerrainElevation(A, normalizedGrid) + ridgeHeight;
+    const zB = getTerrainElevation(B, normalizedGrid) + ridgeHeight;
+
+    const baseIdx = vertices.length / 3;
+
+    // 4 vertices: A-left, A-right, B-left, B-right
+    vertices.push(
+      A.x - px * halfWidth, A.y - py * halfWidth, zA,
+      A.x + px * halfWidth, A.y + py * halfWidth, zA,
+      B.x - px * halfWidth, B.y - py * halfWidth, zB,
+      B.x + px * halfWidth, B.y + py * halfWidth, zB
+    );
+
+    for (let k = 0; k < 4; k++) {
+      colors.push(...ROUTE_COLOR);
+    }
+
+    // 2 triangles forming a quad
+    indices.push(
+      baseIdx, baseIdx + 1, baseIdx + 2,
+      baseIdx + 1, baseIdx + 3, baseIdx + 2
+    );
+  }
+
+  return {
+    vertices: new Float32Array(vertices),
+    indices: new Uint32Array(indices),
+    colors: new Float32Array(colors),
+  };
 }
 
 function calculateNormals(vertices: Float32Array, indices: Uint32Array): Float32Array {

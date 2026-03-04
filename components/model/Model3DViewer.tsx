@@ -10,77 +10,96 @@ interface Model3DViewerProps {
   indices: number[];
   normals?: number[];
   colors?: number[];
+  routeVertices?: number[];
+  routeIndices?: number[];
 }
 
-function Model({ vertices, indices, normals, colors }: Model3DViewerProps) {
-  const meshRef = useRef<THREE.Mesh>(null);
+function buildGeometry(
+  vertices: number[],
+  indices: number[],
+  normals?: number[],
+  colors?: number[]
+): THREE.BufferGeometry {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(vertices), 3));
+  geom.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
+  if (colors && colors.length > 0) {
+    geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(colors), 3));
+  }
+  if (normals && normals.length > 0) {
+    geom.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(normals), 3));
+  } else {
+    geom.computeVertexNormals();
+  }
+  return geom;
+}
 
-  // Create geometry from vertices and indices
-  const geometry = useMemo(() => {
-    const geom = new THREE.BufferGeometry();
+function Model({
+  vertices,
+  indices,
+  normals,
+  colors,
+  routeVertices,
+  routeIndices,
+}: Model3DViewerProps) {
+  const terrainGeom = useMemo(
+    () => buildGeometry(vertices, indices, normals, colors),
+    [vertices, indices, normals, colors]
+  );
 
-    // Set vertices
-    geom.setAttribute(
-      'position',
-      new THREE.BufferAttribute(new Float32Array(vertices), 3)
-    );
-
-    // Set indices
-    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(indices), 1));
-
-    // Set colors if provided
-    if (colors && colors.length > 0) {
-      geom.setAttribute(
-        'color',
-        new THREE.BufferAttribute(new Float32Array(colors), 3)
-      );
-    }
-
-    // Set normals if provided, otherwise compute them
-    if (normals && normals.length > 0) {
-      geom.setAttribute(
-        'normal',
-        new THREE.BufferAttribute(new Float32Array(normals), 3)
-      );
-    } else {
-      geom.computeVertexNormals();
-    }
-
-    // Center the geometry
-    geom.center();
-
-    return geom;
-  }, [vertices, indices, normals, colors]);
-
-  // Auto-fit camera to model bounds
-  const scale = useMemo(() => {
-    if (!geometry) return 1;
-
-    geometry.computeBoundingBox();
-    const bbox = geometry.boundingBox;
-    if (!bbox) return 1;
-
+  // Compute center and scale from terrain bounding box
+  const { scale, center } = useMemo(() => {
+    terrainGeom.computeBoundingBox();
+    const bbox = terrainGeom.boundingBox!;
+    const c = new THREE.Vector3();
+    bbox.getCenter(c);
     const size = new THREE.Vector3();
     bbox.getSize(size);
     const maxDim = Math.max(size.x, size.y, size.z);
+    return { scale: maxDim > 0 ? 50 / maxDim : 1, center: c };
+  }, [terrainGeom]);
 
-    // Scale to fit within a reasonable viewport (target size ~50 units)
-    return maxDim > 0 ? 50 / maxDim : 1;
-  }, [geometry]);
+  const routeGeom = useMemo(() => {
+    if (!routeVertices || routeVertices.length === 0 || !routeIndices) return null;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(routeVertices), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(routeIndices), 1));
+    geom.computeVertexNormals();
+    return geom;
+  }, [routeVertices, routeIndices]);
+
+  const hasColors = !!(colors && colors.length > 0);
 
   return (
-    <mesh ref={meshRef} geometry={geometry} scale={scale} castShadow receiveShadow>
-      <meshStandardMaterial
-        vertexColors={colors && colors.length > 0}
-        roughness={0.5}
-        metalness={0.2}
-        side={THREE.DoubleSide}
-      />
-    </mesh>
+    // Outer group applies scale; inner group translates to center both meshes at origin
+    <group scale={scale}>
+      <group position={[-center.x, -center.y, -center.z]}>
+        <mesh geometry={terrainGeom} castShadow receiveShadow>
+          <meshStandardMaterial
+            vertexColors={hasColors}
+            roughness={0.5}
+            metalness={0.2}
+            side={THREE.DoubleSide}
+          />
+        </mesh>
+        {routeGeom && (
+          <mesh geometry={routeGeom} castShadow>
+            <meshStandardMaterial color="#ff6600" roughness={0.3} />
+          </mesh>
+        )}
+      </group>
+    </group>
   );
 }
 
-function Scene({ vertices, indices, normals, colors }: Model3DViewerProps) {
+function Scene({
+  vertices,
+  indices,
+  normals,
+  colors,
+  routeVertices,
+  routeIndices,
+}: Model3DViewerProps) {
   return (
     <>
       {/* Lighting */}
@@ -96,7 +115,14 @@ function Scene({ vertices, indices, normals, colors }: Model3DViewerProps) {
       <directionalLight position={[0, 10, 0]} intensity={0.3} />
 
       {/* Model */}
-      <Model vertices={vertices} indices={indices} normals={normals} colors={colors} />
+      <Model
+        vertices={vertices}
+        indices={indices}
+        normals={normals}
+        colors={colors}
+        routeVertices={routeVertices}
+        routeIndices={routeIndices}
+      />
 
       {/* Grid helper */}
       <Grid
@@ -143,6 +169,8 @@ export default function Model3DViewer({
   indices,
   normals,
   colors,
+  routeVertices,
+  routeIndices,
 }: Model3DViewerProps) {
   if (!vertices || !indices || vertices.length === 0 || indices.length === 0) {
     return (
@@ -160,7 +188,14 @@ export default function Model3DViewer({
         gl={{ antialias: true, alpha: false }}
       >
         <Suspense fallback={null}>
-          <Scene vertices={vertices} indices={indices} normals={normals} colors={colors} />
+          <Scene
+            vertices={vertices}
+            indices={indices}
+            normals={normals}
+            colors={colors}
+            routeVertices={routeVertices}
+            routeIndices={routeIndices}
+          />
         </Suspense>
       </Canvas>
       <Suspense fallback={<Loader />} />

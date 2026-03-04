@@ -44,6 +44,10 @@ export interface HexagonMeshData {
   indices: Uint32Array;
   normals?: Float32Array;
   colors?: Float32Array; // RGB colors per vertex (0-1)
+  // Route ridge geometry (optional — rendered as a separate orange mesh)
+  routeVertices?: Float32Array;
+  routeIndices?: Uint32Array;
+  routeColors?: Float32Array;
 }
 
 export interface RouteData {

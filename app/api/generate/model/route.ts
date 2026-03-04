@@ -59,6 +59,9 @@ export async function POST(request: NextRequest) {
       indices: Array.from(meshData.indices),
       normals: meshData.normals ? Array.from(meshData.normals) : undefined,
       colors: meshData.colors ? Array.from(meshData.colors) : undefined,
+      routeVertices: meshData.routeVertices ? Array.from(meshData.routeVertices) : undefined,
+      routeIndices: meshData.routeIndices ? Array.from(meshData.routeIndices) : undefined,
+      routeColors: meshData.routeColors ? Array.from(meshData.routeColors) : undefined,
       stats: {
         totalVertices: meshData.vertices.length / 3,
         totalTriangles: meshData.indices.length / 3,
