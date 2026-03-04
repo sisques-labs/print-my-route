@@ -48,6 +48,10 @@ export interface HexagonMeshData {
   routeVertices?: Float32Array;
   routeIndices?: Uint32Array;
   routeColors?: Float32Array;
+  // Building geometry from OSM (optional — rendered as a separate grey mesh)
+  buildingVertices?: Float32Array;
+  buildingIndices?: Uint32Array;
+  buildingColors?: Float32Array;
 }
 
 export interface RouteData {

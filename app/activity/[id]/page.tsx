@@ -25,6 +25,9 @@ interface ModelData {
   routeVertices?: number[];
   routeIndices?: number[];
   routeColors?: number[];
+  buildingVertices?: number[];
+  buildingIndices?: number[];
+  buildingColors?: number[];
   stats: {
     totalVertices: number;
     totalTriangles: number;
@@ -182,6 +185,9 @@ export default function ActivityDetailPage({
                 colors={modelData.colors}
                 routeVertices={modelData.routeVertices}
                 routeIndices={modelData.routeIndices}
+                buildingVertices={modelData.buildingVertices}
+                buildingIndices={modelData.buildingIndices}
+                buildingColors={modelData.buildingColors}
               />
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-muted rounded-lg">

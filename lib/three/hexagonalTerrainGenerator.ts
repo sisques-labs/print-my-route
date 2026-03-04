@@ -1,6 +1,8 @@
 import { GPSPoint, ProjectedPoint, ModelBounds } from '@/types/model';
 import { fetchElevationBoundingBox } from '../geo/elevationApi';
 import { projectGPSPoints } from '../geo/coordinateUtils';
+import { fetchOSMData, OSMStreet } from '../geo/osmApi';
+import { generateBuildings } from './buildingGenerator';
 
 export interface HexagonalTerrainOptions {
   gridResolution: number; // meters between grid points
@@ -18,6 +20,9 @@ export interface TerrainMeshData {
   routeVertices?: Float32Array;
   routeIndices?: Uint32Array;
   routeColors?: Float32Array;
+  buildingVertices?: Float32Array;
+  buildingIndices?: Uint32Array;
+  buildingColors?: Float32Array;
 }
 
 /**
@@ -45,10 +50,23 @@ export async function generateHexagonalTerrain(
   // Step 3: Convert grid points back to lat/lng for elevation API
   const gridLatLng = convertGridToLatLng(gridPoints, routeGPSPoints, routePoints);
 
-  // Step 4: Fetch elevation data from OpenTopography (single bounding-box request)
-  console.log(`Fetching elevation data for ${gridLatLng.length} points...`);
-  const elevationData = await fetchElevationBoundingBox(gridLatLng);
-  console.log('Elevation data received successfully');
+  // Compute bounding box of grid for OSM query
+  const lats = gridLatLng.map((p) => p.lat);
+  const lngs = gridLatLng.map((p) => p.lng);
+  const osmBbox = {
+    minLat: Math.min(...lats),
+    maxLat: Math.max(...lats),
+    minLng: Math.min(...lngs),
+    maxLng: Math.max(...lngs),
+  };
+
+  // Step 4: Fetch elevation + OSM data in parallel
+  console.log(`Fetching elevation data for ${gridLatLng.length} points and OSM data...`);
+  const [elevationData, osmData] = await Promise.all([
+    fetchElevationBoundingBox(gridLatLng),
+    fetchOSMData(osmBbox),
+  ]);
+  console.log('Elevation and OSM data received');
 
   // Step 5: Apply elevation to grid points
   const elevatedGrid = gridPoints.map((point, i) => ({
@@ -63,11 +81,58 @@ export async function generateHexagonalTerrain(
     options.elevationScale
   );
 
+  // Step 5.5 (post-normalize): Apply street grooves on the normalized (mm) grid
+  const elevations = elevatedGrid.map((p) => p.elevation);
+  const minElev = Math.min(...elevations);
+  const maxElev = Math.max(...elevations);
+  const elevationRange = maxElev - minElev;
+  const zScale = elevationRange > 0
+    ? (options.maxPrintHeight * options.elevationScale) / elevationRange
+    : 1;
+
+  const refLat = routeGPSPoints[0].lat;
+  const refLng = routeGPSPoints[0].lng;
+  const refX = routePoints[0].x;
+  const refY = routePoints[0].y;
+
+  if (osmData.streets.length > 0) {
+    applyStreetGrooves(normalizedGrid, osmData.streets, refLat, refLng, refX, refY);
+  }
+
   // Step 7: Create triangulated mesh
   const mesh = createHexagonalMesh(normalizedGrid, center, radius, options);
 
   // Step 8: Add colors based on elevation
   const meshWithColors = addElevationColors(mesh, normalizedGrid);
+
+  // Step 8.5: Generate building meshes from OSM data
+  // Filter buildings to those whose centroid falls within the hexagon boundary
+  const metersPerDegreeLat = 111320;
+  const metersPerDegreeLng = 111320 * Math.cos((refLat * Math.PI) / 180);
+  // Clip radius: use inradius (= R * cos(30°) ≈ 0.866*R) so all vertices are
+  // guaranteed inside the hexagon regardless of orientation bugs.
+  const inradius = radius * Math.cos(Math.PI / 6);
+  const inradiusSq = inradius * inradius;
+  const buildingsInHexagon = osmData.buildings.filter((b) => {
+    if (b.polygon.length === 0) return false;
+    return b.polygon.every((p) => {
+      const vx = refX + (p.lng - refLng) * metersPerDegreeLng;
+      const vy = refY + (p.lat - refLat) * metersPerDegreeLat;
+      const dx = vx - center.x;
+      const dy = vy - center.y;
+      return dx * dx + dy * dy <= inradiusSq;
+    });
+  });
+
+  const TARGET_PRINT_DIAMETER_MM_CALC = 200;
+  const xyToMmCalc = TARGET_PRINT_DIAMETER_MM_CALC / (2 * radius);
+  const buildingMesh = generateBuildings(
+    buildingsInHexagon,
+    refLat, refLng, refX, refY,
+    xyToMmCalc,
+    zScale,
+    (x, y) => getTerrainElevation({ x, y }, normalizedGrid)
+  );
 
   // Step 9: Generate route ridge geometry
   // Pre-compute XY scaling factor so ridge width is correct in physical mm
@@ -108,7 +173,10 @@ export async function generateHexagonalTerrain(
     }
   }
 
-  console.log(`Hexagonal terrain complete: ${mesh.vertices.length / 3} vertices`);
+  // Building vertices are already in mm (built with xyToMmCalc === xyToMm)
+  // so no XY scaling needed.
+
+  console.log(`Hexagonal terrain complete: ${mesh.vertices.length / 3} vertices, ${osmData.buildings.length} buildings`);
 
   return {
     ...meshWithColors,
@@ -116,6 +184,11 @@ export async function generateHexagonalTerrain(
       routeVertices: routeRidge.vertices,
       routeIndices: routeRidge.indices,
       routeColors: routeRidge.colors,
+    }),
+    ...(buildingMesh.vertices.length > 0 && {
+      buildingVertices: new Float32Array(buildingMesh.vertices),
+      buildingIndices: new Uint32Array(buildingMesh.indices),
+      buildingColors: new Float32Array(buildingMesh.colors),
     }),
   };
 }
@@ -551,6 +624,61 @@ function generateRouteRidge(
     indices: new Uint32Array(indices),
     colors: new Float32Array(colors),
   };
+}
+
+/**
+ * Apply street grooves: lower terrain grid points that are within streetWidth/2 of a street segment.
+ * Operates on the normalizedGrid (values already in mm).
+ */
+function applyStreetGrooves(
+  grid: Array<{ x: number; y: number; elevation: number }>,
+  streets: OSMStreet[],
+  refLat: number,
+  refLng: number,
+  refX: number,
+  refY: number,
+  grooveDepth: number = 2
+): void {
+  const metersPerDegreeLat = 111320;
+  const metersPerDegreeLng = 111320 * Math.cos((refLat * Math.PI) / 180);
+
+  // Convert street segments to terrain-meter coordinates
+  type Segment = { ax: number; ay: number; bx: number; by: number; halfWidth: number };
+  const segments: Segment[] = [];
+
+  for (const street of streets) {
+    const halfWidth = street.width / 2;
+    for (let i = 0; i < street.points.length - 1; i++) {
+      const pa = street.points[i];
+      const pb = street.points[i + 1];
+      segments.push({
+        ax: refX + (pa.lng - refLng) * metersPerDegreeLng,
+        ay: refY + (pa.lat - refLat) * metersPerDegreeLat,
+        bx: refX + (pb.lng - refLng) * metersPerDegreeLng,
+        by: refY + (pb.lat - refLat) * metersPerDegreeLat,
+        halfWidth,
+      });
+    }
+  }
+
+  for (const pt of grid) {
+    for (const seg of segments) {
+      const dx = seg.bx - seg.ax;
+      const dy = seg.by - seg.ay;
+      const lenSq = dx * dx + dy * dy;
+      if (lenSq === 0) continue;
+
+      const t = Math.max(0, Math.min(1, ((pt.x - seg.ax) * dx + (pt.y - seg.ay) * dy) / lenSq));
+      const closestX = seg.ax + t * dx;
+      const closestY = seg.ay + t * dy;
+      const distSq = (pt.x - closestX) ** 2 + (pt.y - closestY) ** 2;
+
+      if (distSq <= seg.halfWidth ** 2) {
+        pt.elevation = Math.max(0, pt.elevation - grooveDepth);
+        break; // already grooved, skip remaining segments
+      }
+    }
+  }
 }
 
 function calculateNormals(vertices: Float32Array, indices: Uint32Array): Float32Array {

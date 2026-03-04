@@ -12,6 +12,9 @@ interface Model3DViewerProps {
   colors?: number[];
   routeVertices?: number[];
   routeIndices?: number[];
+  buildingVertices?: number[];
+  buildingIndices?: number[];
+  buildingColors?: number[];
 }
 
 function buildGeometry(
@@ -41,6 +44,9 @@ function Model({
   colors,
   routeVertices,
   routeIndices,
+  buildingVertices,
+  buildingIndices,
+  buildingColors,
 }: Model3DViewerProps) {
   const terrainGeom = useMemo(
     () => buildGeometry(vertices, indices, normals, colors),
@@ -68,6 +74,18 @@ function Model({
     return geom;
   }, [routeVertices, routeIndices]);
 
+  const buildingGeom = useMemo(() => {
+    if (!buildingVertices || buildingVertices.length === 0 || !buildingIndices) return null;
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(buildingVertices), 3));
+    geom.setIndex(new THREE.BufferAttribute(new Uint32Array(buildingIndices), 1));
+    if (buildingColors && buildingColors.length > 0) {
+      geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(buildingColors), 3));
+    }
+    geom.computeVertexNormals();
+    return geom;
+  }, [buildingVertices, buildingIndices, buildingColors]);
+
   const hasColors = !!(colors && colors.length > 0);
 
   return (
@@ -87,6 +105,15 @@ function Model({
             <meshStandardMaterial color="#ff6600" roughness={0.3} />
           </mesh>
         )}
+        {buildingGeom && (
+          <mesh geometry={buildingGeom} castShadow receiveShadow>
+            <meshStandardMaterial
+              vertexColors={!!(buildingColors && buildingColors.length > 0)}
+              roughness={0.6}
+              metalness={0.1}
+            />
+          </mesh>
+        )}
       </group>
     </group>
   );
@@ -99,6 +126,9 @@ function Scene({
   colors,
   routeVertices,
   routeIndices,
+  buildingVertices,
+  buildingIndices,
+  buildingColors,
 }: Model3DViewerProps) {
   return (
     <>
@@ -122,6 +152,9 @@ function Scene({
         colors={colors}
         routeVertices={routeVertices}
         routeIndices={routeIndices}
+        buildingVertices={buildingVertices}
+        buildingIndices={buildingIndices}
+        buildingColors={buildingColors}
       />
 
       {/* Grid helper */}
@@ -171,6 +204,9 @@ export default function Model3DViewer({
   colors,
   routeVertices,
   routeIndices,
+  buildingVertices,
+  buildingIndices,
+  buildingColors,
 }: Model3DViewerProps) {
   if (!vertices || !indices || vertices.length === 0 || indices.length === 0) {
     return (
@@ -195,6 +231,9 @@ export default function Model3DViewer({
             colors={colors}
             routeVertices={routeVertices}
             routeIndices={routeIndices}
+            buildingVertices={buildingVertices}
+            buildingIndices={buildingIndices}
+            buildingColors={buildingColors}
           />
         </Suspense>
       </Canvas>
