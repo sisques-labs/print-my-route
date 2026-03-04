@@ -101,8 +101,8 @@ function Model({
           />
         </mesh>
         {routeGeom && (
-          <mesh geometry={routeGeom} castShadow>
-            <meshStandardMaterial color="#ff6600" roughness={0.3} />
+          <mesh geometry={routeGeom} renderOrder={999}>
+            <meshStandardMaterial color="#ff6600" roughness={0.3} depthTest={false} />
           </mesh>
         )}
         {buildingGeom && (

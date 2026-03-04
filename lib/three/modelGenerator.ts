@@ -4,6 +4,7 @@ import {
   DEFAULT_MODEL_OPTIONS,
   HexagonMeshData,
   RouteData,
+  ProjectedPoint,
 } from '@/types/model';
 import {
   projectGPSPoints,
@@ -59,7 +60,14 @@ export async function generate3DModel(
   // Step 3: Normalize points (center around origin)
   console.log('Step 3: Normalizing coordinates...');
   const normalizedPoints = normalizePoints(projectedPoints);
-  const routeNormalizedPoints = normalizePoints(routeProjectedPoints);
+  const terrainBounds = calculateBounds(projectedPoints);
+  const terrainCenterX = (terrainBounds.minX + terrainBounds.maxX) / 2;
+  const terrainCenterY = (terrainBounds.minY + terrainBounds.maxY) / 2;
+  const routeNormalizedPoints: ProjectedPoint[] = routeProjectedPoints.map(p => ({
+    x: p.x - terrainCenterX,
+    y: p.y - terrainCenterY,
+    elevation: p.elevation,
+  }));
 
   // Step 4: Calculate bounds
   console.log('Step 4: Calculating bounds...');
